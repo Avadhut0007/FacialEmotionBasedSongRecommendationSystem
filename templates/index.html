@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Facial Emotion Song Recommendation</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>🎵 Emotion-Based Song Recommendation</h1>
+            <p class="subtitle">Let your emotions guide your music discovery</p>
+        </header>
+
+        <main>
+            <div class="camera-section">
+                <div class="video-container">
+                    <video id="video" autoplay playsinline></video>
+                    <canvas id="canvas" style="display: none;"></canvas>
+                    <div id="video-overlay" class="video-overlay">
+                        <p>Position your face in front of the camera</p>
+                    </div>
+                </div>
+                
+                <div class="controls">
+                    <button id="capture-btn" class="btn btn-primary">Capture & Detect Emotion</button>
+                    <button id="start-camera-btn" class="btn btn-secondary">Start Camera</button>
+                    <button id="stop-camera-btn" class="btn btn-secondary" style="display: none;">Stop Camera</button>
+                </div>
+            </div>
+
+            <div class="emotion-section" id="emotion-section" style="display: none;">
+                <h2>Detected Emotion</h2>
+                <div class="emotion-display">
+                    <div class="emotion-icon" id="emotion-icon">😊</div>
+                    <div class="emotion-info">
+                        <h3 id="emotion-name">Happy</h3>
+                        <p id="emotion-confidence">Confidence: 85%</p>
+                        <div class="emotion-bar">
+                            <div class="emotion-bar-fill" id="emotion-bar-fill"></div>
+                        </div>
+                    </div>
+                </div>
+                <button id="get-recommendations-btn" class="btn btn-primary">Get Song Recommendations</button>
+            </div>
+
+            <div class="recommendations-section" id="recommendations-section" style="display: none;">
+                <h2>Recommended Songs</h2>
+                <div id="recommendations-list" class="recommendations-list"></div>
+                <div id="loading" class="loading" style="display: none;">
+                    <div class="spinner"></div>
+                    <p>Finding perfect songs for your mood...</p>
+                </div>
+            </div>
+
+            <div class="error-message" id="error-message" style="display: none;"></div>
+        </main>
+    </div>
+
+    <script>
+        const video = document.getElementById('video');
+        const canvas = document.getElementById('canvas');
+        const captureBtn = document.getElementById('capture-btn');
+        const startCameraBtn = document.getElementById('start-camera-btn');
+        const stopCameraBtn = document.getElementById('stop-camera-btn');
+        const getRecommendationsBtn = document.getElementById('get-recommendations-btn');
+        const emotionSection = document.getElementById('emotion-section');
+        const recommendationsSection = document.getElementById('recommendations-section');
+        const errorMessage = document.getElementById('error-message');
+
+        let stream = null;
+        let currentEmotion = null;
+
+        // Start camera
+        startCameraBtn.addEventListener('click', async () => {
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({ 
+                    video: { 
+                        width: 640, 
+                        height: 480,
+                        facingMode: 'user'
+                    } 
+                });
+                video.srcObject = stream;
+                startCameraBtn.style.display = 'none';
+                stopCameraBtn.style.display = 'inline-block';
+                captureBtn.disabled = false;
+                document.getElementById('video-overlay').style.display = 'none';
+            } catch (err) {
+                showError('Error accessing camera: ' + err.message);
+            }
+        });
+
+        // Stop camera
+        stopCameraBtn.addEventListener('click', () => {
+            if (stream) {
+                stream.getTracks().forEach(track => track.stop());
+                stream = null;
+                video.srcObject = null;
+                startCameraBtn.style.display = 'inline-block';
+                stopCameraBtn.style.display = 'none';
+                captureBtn.disabled = true;
+            }
+        });
+
+        // Capture and detect emotion
+        captureBtn.addEventListener('click', async () => {
+            if (!stream) {
+                showError('Please start the camera first');
+                return;
+            }
+
+            captureBtn.disabled = true;
+            captureBtn.textContent = 'Processing...';
+
+            try {
+                // Draw video frame to canvas
+                const context = canvas.getContext('2d');
+                canvas.width = video.videoWidth;
+                canvas.height = video.videoHeight;
+                context.drawImage(video, 0, 0);
+
+                // Convert to base64
+                const imageData = canvas.toDataURL('image/jpeg', 0.8);
+
+                // Send to backend
+                const response = await fetch('/detect-emotion', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({ image: imageData })
+                });
+
+                const data = await response.json();
+
+                if (data.success) {
+                    displayEmotion(data.emotion, data.confidence, data.all_emotions);
+                    currentEmotion = data.emotion;
+                } else {
+                    showError(data.error || 'Failed to detect emotion');
+                }
+            } catch (err) {
+                showError('Error detecting emotion: ' + err.message);
+            } finally {
+                captureBtn.disabled = false;
+                captureBtn.textContent = 'Capture & Detect Emotion';
+            }
+        });
+
+        // Get recommendations
+        getRecommendationsBtn.addEventListener('click', async () => {
+            if (!currentEmotion) {
+                showError('Please detect an emotion first');
+                return;
+            }
+
+            recommendationsSection.style.display = 'block';
+            document.getElementById('recommendations-list').innerHTML = '';
+            document.getElementById('loading').style.display = 'block';
+            getRecommendationsBtn.disabled = true;
+
+            try {
+                const response = await fetch('/get-recommendations', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({ emotion: currentEmotion, limit: 10 })
+                });
+
+                const data = await response.json();
+
+                if (data.success) {
+                    displayRecommendations(data.recommendations);
+                } else {
+                    showError(data.error || 'Failed to get recommendations');
+                }
+            } catch (err) {
+                showError('Error getting recommendations: ' + err.message);
+            } finally {
+                document.getElementById('loading').style.display = 'none';
+                getRecommendationsBtn.disabled = false;
+            }
+        });
+
+        function displayEmotion(emotion, confidence, allEmotions) {
+            emotionSection.style.display = 'block';
+            document.getElementById('emotion-name').textContent = emotion.charAt(0).toUpperCase() + emotion.slice(1);
+            document.getElementById('emotion-confidence').textContent = `Confidence: ${(confidence * 100).toFixed(1)}%`;
+            
+            // Update progress bar
+            const barFill = document.getElementById('emotion-bar-fill');
+            barFill.style.width = `${confidence * 100}%`;
+
+            // Update emoji based on emotion
+            const emotionIcons = {
+                'happy': '😊',
+                'sad': '😢',
+                'angry': '😠',
+                'surprise': '😲',
+                'fear': '😨',
+                'disgust': '🤢',
+                'neutral': '😐'
+            };
+            document.getElementById('emotion-icon').textContent = emotionIcons[emotion] || '😐';
+
+            // Scroll to emotion section
+            emotionSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+
+        function displayRecommendations(recommendations) {
+            const list = document.getElementById('recommendations-list');
+            list.innerHTML = '';
+
+            if (recommendations.length === 0) {
+                list.innerHTML = '<p class="no-results">No recommendations found.</p>';
+                return;
+            }
+
+            recommendations.forEach(track => {
+                const trackElement = document.createElement('div');
+                trackElement.className = 'track-item';
+                
+                const albumArt = track.album_art 
+                    ? `<img src="${track.album_art}" alt="${track.album}" class="album-art">`
+                    : '<div class="album-art-placeholder">🎵</div>';
+
+                const previewButton = track.preview_url
+                    ? `<button class="preview-btn" onclick="playPreview('${track.preview_url}', this)">▶️ Preview</button>`
+                    : '<span class="no-preview">No preview available</span>';
+
+                const spotifyLink = track.spotify_url
+                    ? `<a href="${track.spotify_url}" target="_blank" class="spotify-link">Open in Spotify</a>`
+                    : '';
+
+                trackElement.innerHTML = `
+                    ${albumArt}
+                    <div class="track-info">
+                        <h4 class="track-name">${track.name}</h4>
+                        <p class="track-artist">${track.artists}</p>
+                        <p class="track-album">${track.album}</p>
+                        <div class="track-actions">
+                            ${previewButton}
+                            ${spotifyLink}
+                        </div>
+                    </div>
+                `;
+                
+                list.appendChild(trackElement);
+            });
+        }
+
+        function playPreview(url, button) {
+            const audio = new Audio(url);
+            const isPlaying = button.dataset.playing === 'true';
+
+            if (isPlaying) {
+                audio.pause();
+                button.textContent = '▶️ Preview';
+                button.dataset.playing = 'false';
+            } else {
+                // Stop all other previews
+                document.querySelectorAll('.preview-btn').forEach(btn => {
+                    if (btn.dataset.playing === 'true') {
+                        btn.click();
+                    }
+                });
+
+                audio.play();
+                button.textContent = '⏸️ Pause';
+                button.dataset.playing = 'true';
+
+                audio.addEventListener('ended', () => {
+                    button.textContent = '▶️ Preview';
+                    button.dataset.playing = 'false';
+                });
+            }
+        }
+
+        function showError(message) {
+            errorMessage.textContent = message;
+            errorMessage.style.display = 'block';
+            setTimeout(() => {
+                errorMessage.style.display = 'none';
+            }, 5000);
+        }
+    </script>
+</body>
+</html>
